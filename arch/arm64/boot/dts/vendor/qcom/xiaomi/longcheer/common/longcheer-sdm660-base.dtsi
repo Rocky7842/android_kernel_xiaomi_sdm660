@@ -27,6 +27,10 @@
 			<0x78607C 0x4>;
 		reg-names = "sn-base","fuse-state";
 	};
+	irda_regulator: irda-regulator {
+		compatible = "regulator-dummy";
+		regulator-name = "irda_regulator";
+	};
 };
 
 &qcom_seecom {
@@ -37,13 +41,11 @@
 &spi_7 {
 	status = "okay";
 
-	device@1 {
-		compatible = "qcom,spi-msm-codec-slave";
-		#address-cells = <1>;
-		#size-cells = <1>;
+	irled@1 {
+		compatible = "ir-spi-led";
 		reg = <1>; /* Chip select 0 */
+		power-supply = <&irda_regulator>;
 		spi-max-frequency = <1000000>;
-		spi-cpol;
 	};
 };
 
