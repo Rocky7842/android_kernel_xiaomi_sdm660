@@ -55,7 +55,8 @@ static int fb_notifier_callback(struct notifier_block *self,
 		if (!bd->ops->check_fb ||
 		    bd->ops->check_fb(bd, evdata->info)) {
 			fb_blank = *(int *)evdata->data;
-			if (fb_blank == FB_BLANK_UNBLANK &&
+			if ((fb_blank == FB_BLANK_UNBLANK ||
+			     fb_blank == FB_BLANK_NORMAL) &&
 			    !bd->fb_bl_on[node]) {
 				bd->fb_bl_on[node] = true;
 				if (!bd->use_count++) {
@@ -64,6 +65,7 @@ static int fb_notifier_callback(struct notifier_block *self,
 					backlight_update_status(bd);
 				}
 			} else if (fb_blank != FB_BLANK_UNBLANK &&
+				   fb_blank != FB_BLANK_NORMAL &&
 				   bd->fb_bl_on[node]) {
 				bd->fb_bl_on[node] = false;
 				if (!(--bd->use_count)) {
