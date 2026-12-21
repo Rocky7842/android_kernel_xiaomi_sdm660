@@ -173,6 +173,8 @@ struct nvt_ts_data {
 	bool tddi_tp_hw_reset;
 	bool gesture_enabled_when_resume;
 	bool gesture_disabled_when_resume;
+	bool need_tddi_reset;
+	bool need_resume;
 };
 
 struct nvt_mode_switch {

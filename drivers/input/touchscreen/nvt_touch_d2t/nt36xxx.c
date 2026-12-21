@@ -2138,6 +2138,7 @@ static int32_t nvt_ts_probe(struct i2c_client *client, const struct i2c_device_i
 	}
 
 	bTouchIsAwake = 0;
+	ts->need_resume = true;
 	NVT_LOG("end\n");
 	return 0;
 err_pm_workqueue:
@@ -2445,26 +2446,33 @@ static int fb_notifier_callback(struct notifier_block *self, unsigned long event
 		blank = evdata->data;
 		if (event == FB_EARLY_EVENT_BLANK) {
 			if (*blank == FB_BLANK_POWERDOWN) {
-				flush_workqueue(ts->event_wq);
-				if (ts->gesture_enabled) {
-					nvt_enable_reg(ts, true);
-					ts->gesture_enabled_when_resume = true;
-					ts->gesture_disabled_when_resume = false;
-					mdss_panel_reset_skip_enable(true);
-					/*drm_dsi_ulps_enable(true);*/
-					/*drm_dsi_ulps_suspend_enable(true);*/
-				}
-				nvt_ts_suspend(&ts->client->dev);
-				if (ts->tddi_tp_hw_reset && !ts->gesture_enabled) {
-					NVT_ERR("set tp reset low\n");
-					gpio_direction_output(ts->reset_gpio, 0);
-				}
+				if (!ts->need_resume) {
+					flush_workqueue(ts->event_wq);
+					ts->need_resume = true;
+					if (ts->gesture_enabled) {
+						nvt_enable_reg(ts, true);
+						ts->gesture_enabled_when_resume = true;
+						ts->gesture_disabled_when_resume = false;
+						ts->need_tddi_reset = true;
+						mdss_panel_reset_skip_enable(true);
+						/*drm_dsi_ulps_enable(true);*/
+						/*drm_dsi_ulps_suspend_enable(true);*/
+					}
+					nvt_ts_suspend(&ts->client->dev);
+					if (ts->tddi_tp_hw_reset && !ts->gesture_enabled) {
+						NVT_ERR("set tp reset low\n");
+						gpio_direction_output(ts->reset_gpio, 0);
+					}
 #ifdef NVT_TOUCH_COUNT_DUMP
-				sysfs_notify(&ts->nvt_touch_dev->kobj, NULL,
-						 "touch_suspend_notify");
+					sysfs_notify(&ts->nvt_touch_dev->kobj, NULL,
+							 "touch_suspend_notify");
 #endif
-			} else if (*blank == FB_BLANK_UNBLANK) {
-				if ((ts->gesture_enabled || !ts->gesture_disabled_when_resume) && ts->gesture_enabled_when_resume) {
+				}
+			} else if (*blank == FB_BLANK_UNBLANK || *blank == FB_BLANK_NORMAL) {
+				if (ts->need_tddi_reset &&
+				    (ts->gesture_enabled || !ts->gesture_disabled_when_resume) &&
+				    ts->gesture_enabled_when_resume) {
+					ts->need_tddi_reset = false;
 					if (ts->tddi_tp_hw_reset)
 						gpio_direction_output(ts->reset_gpio, 0);
 					gpio_direction_output(ts->reset_tddi, 0);
@@ -2476,24 +2484,27 @@ static int fb_notifier_callback(struct notifier_block *self, unsigned long event
 				}
 			}
 		} else if (event == FB_EVENT_BLANK) {
-			if (*blank == FB_BLANK_UNBLANK) {
-				if ((ts->gesture_enabled || !ts->gesture_disabled_when_resume) && ts->gesture_enabled_when_resume) {
-					mdss_panel_reset_skip_enable(false);
-					/*drm_dsi_ulps_enable(false);*/
-					/*drm_dsi_ulps_suspend_enable(false);*/
-					nvt_enable_reg(ts, false);
-				}
-				if (ts->tddi_tp_hw_reset && !ts->gesture_enabled) {
-					NVT_ERR("set tp reset high\n");
-					gpio_direction_output(ts->reset_gpio, 1);
-				}
+			if (*blank == FB_BLANK_UNBLANK || *blank == FB_BLANK_NORMAL) {
+				if (ts->need_resume) {
+					ts->need_resume = false;
+					if ((ts->gesture_enabled || !ts->gesture_disabled_when_resume) && ts->gesture_enabled_when_resume) {
+						mdss_panel_reset_skip_enable(false);
+						/*drm_dsi_ulps_enable(false);*/
+						/*drm_dsi_ulps_suspend_enable(false);*/
+						nvt_enable_reg(ts, false);
+					}
+					if (ts->tddi_tp_hw_reset && !ts->gesture_enabled) {
+						NVT_ERR("set tp reset high\n");
+						gpio_direction_output(ts->reset_gpio, 1);
+					}
 
-				flush_workqueue(ts->event_wq);
-				queue_work(ts->event_wq, &ts->resume_work);
+					flush_workqueue(ts->event_wq);
+					queue_work(ts->event_wq, &ts->resume_work);
 #ifdef NVT_TOUCH_COUNT_DUMP
-				sysfs_notify(&ts->nvt_touch_dev->kobj, NULL,
-						 "touch_suspend_notify");
+					sysfs_notify(&ts->nvt_touch_dev->kobj, NULL,
+							 "touch_suspend_notify");
 #endif
+				}
 			}
 		}
 	}
