@@ -175,6 +175,15 @@ struct nvt_ts_data {
 	bool gesture_disabled_when_resume;
 	bool need_tddi_reset;
 	bool need_resume;
+	bool in_doze;
+	bool doze_touch_down;
+	bool doze_touch_invalid;
+	int32_t doze_down_x;
+	int32_t doze_down_y;
+	u64 doze_down_ns;
+	int32_t doze_last_tap_x;
+	int32_t doze_last_tap_y;
+	u64 doze_last_tap_ns;
 };
 
 struct nvt_mode_switch {

@@ -29,6 +29,7 @@
 #include <linux/of_irq.h>
 #include <linux/slab.h>
 #include <linux/regulator/consumer.h>
+#include <linux/ktime.h>
 
 #ifdef CONFIG_DRM
 #include <drm/drm_notifier.h>
@@ -1229,6 +1230,130 @@ Description:
 return:
 	n.a.
 *******************************************************/
+#define NVT_DOZE_TAP_MAX_DURATION_NS      (300ULL * NSEC_PER_MSEC)
+#define NVT_DOZE_DOUBLE_TAP_INTERVAL_NS   (450ULL * NSEC_PER_MSEC)
+#define NVT_DOZE_TAP_MAX_SLOP             100
+#define NVT_DOZE_DOUBLE_TAP_MAX_DIST      180
+
+static void nvt_ts_doze_reset_tap(struct nvt_ts_data *ts)
+{
+	ts->doze_touch_down = false;
+	ts->doze_touch_invalid = false;
+	ts->doze_last_tap_ns = 0;
+}
+
+static void nvt_ts_release_touches(struct nvt_ts_data *ts)
+{
+#if MT_PROTOCOL_B
+	uint32_t i;
+
+	for (i = 0; i < ts->max_touch_num; i++) {
+		input_mt_slot(ts->input_dev, i);
+		input_report_abs(ts->input_dev, ABS_MT_TOUCH_MAJOR, 0);
+		input_report_abs(ts->input_dev, ABS_MT_PRESSURE, 0);
+		input_mt_report_slot_state(ts->input_dev, MT_TOOL_FINGER, 0);
+	}
+#endif
+	input_report_key(ts->input_dev, BTN_TOUCH, 0);
+#if !MT_PROTOCOL_B
+	input_mt_sync(ts->input_dev);
+#endif
+	input_sync(ts->input_dev);
+}
+
+static void nvt_ts_doze_handle_touch(struct nvt_ts_data *ts, uint8_t *point_data)
+{
+	uint32_t position;
+	int32_t input_x;
+	int32_t input_y;
+	int32_t touch_x = 0;
+	int32_t touch_y = 0;
+	uint8_t input_id;
+	int32_t i;
+	int32_t finger_cnt = 0;
+	u64 now;
+
+	for (i = 0; i < ts->max_touch_num; i++) {
+		position = 1 + 6 * i;
+		input_id = (uint8_t)(point_data[position + 0] >> 3);
+
+		if ((input_id == 0) || (input_id > ts->max_touch_num))
+			continue;
+
+		if (((point_data[position] & 0x07) == 0x01) ||
+		    ((point_data[position] & 0x07) == 0x02)) {
+#if NVT_TOUCH_ESD_PROTECT
+			irq_timer = jiffies;
+#endif
+			input_x = (int32_t)((point_data[position + 1] << 4) +
+					    (point_data[position + 3] >> 4));
+			input_y = (int32_t)((point_data[position + 2] << 4) +
+					    (point_data[position + 3] & 0x0F));
+
+			if ((input_x < 0) || (input_y < 0))
+				continue;
+
+			if ((input_x > ts->abs_x_max) || (input_y > ts->abs_y_max))
+				continue;
+
+			touch_x = input_x;
+			touch_y = input_y;
+			finger_cnt++;
+		}
+	}
+
+	if (!ts->gesture_enabled) {
+		nvt_ts_doze_reset_tap(ts);
+		return;
+	}
+
+	now = ktime_get_boottime_ns();
+
+	if (finger_cnt > 1) {
+		ts->doze_touch_down = true;
+		ts->doze_touch_invalid = true;
+		ts->doze_last_tap_ns = 0;
+	} else if (finger_cnt == 1) {
+		if (!ts->doze_touch_down) {
+			ts->doze_touch_down = true;
+			ts->doze_touch_invalid = false;
+			ts->doze_down_x = touch_x;
+			ts->doze_down_y = touch_y;
+			ts->doze_down_ns = now;
+		} else if (!ts->doze_touch_invalid) {
+			if (abs(touch_x - ts->doze_down_x) > NVT_DOZE_TAP_MAX_SLOP ||
+			    abs(touch_y - ts->doze_down_y) > NVT_DOZE_TAP_MAX_SLOP) {
+				ts->doze_touch_invalid = true;
+				ts->doze_last_tap_ns = 0;
+			}
+		}
+	} else if (ts->doze_touch_down) {
+		ts->doze_touch_down = false;
+		if (!ts->doze_touch_invalid &&
+		    (now - ts->doze_down_ns) <= NVT_DOZE_TAP_MAX_DURATION_NS) {
+			if (ts->doze_last_tap_ns != 0 &&
+			    (now - ts->doze_last_tap_ns) <= NVT_DOZE_DOUBLE_TAP_INTERVAL_NS &&
+			    abs(ts->doze_down_x - ts->doze_last_tap_x) <= NVT_DOZE_DOUBLE_TAP_MAX_DIST &&
+			    abs(ts->doze_down_y - ts->doze_last_tap_y) <= NVT_DOZE_DOUBLE_TAP_MAX_DIST) {
+				ts->doze_last_tap_ns = 0;
+				ts->dbclick_count++;
+				NVT_LOG("Doze Gesture : Double Click.\n");
+				input_report_key(ts->input_dev, KEY_WAKEUP, 1);
+				input_sync(ts->input_dev);
+				input_report_key(ts->input_dev, KEY_WAKEUP, 0);
+				input_sync(ts->input_dev);
+			} else {
+				ts->doze_last_tap_ns = now;
+				ts->doze_last_tap_x = ts->doze_down_x;
+				ts->doze_last_tap_y = ts->doze_down_y;
+			}
+		} else {
+			ts->doze_last_tap_ns = 0;
+		}
+		ts->doze_touch_invalid = false;
+	}
+}
+
 static void nvt_ts_work_func(void)
 {
 	int32_t ret = -1;
@@ -1285,6 +1410,11 @@ static void nvt_ts_work_func(void)
 	}
 
 #endif
+	if (ts->in_doze) {
+		nvt_ts_doze_handle_touch(ts, point_data);
+		mutex_unlock(&ts->lock);
+		return;
+	}
 	finger_cnt = 0;
 
 	for (i = 0; i < ts->max_touch_num; i++) {
@@ -2448,6 +2578,10 @@ static int fb_notifier_callback(struct notifier_block *self, unsigned long event
 			if (*blank == FB_BLANK_POWERDOWN) {
 				if (!ts->need_resume) {
 					flush_workqueue(ts->event_wq);
+					mutex_lock(&ts->lock);
+					ts->in_doze = false;
+					nvt_ts_doze_reset_tap(ts);
+					mutex_unlock(&ts->lock);
 					ts->need_resume = true;
 					if (ts->gesture_enabled) {
 						nvt_enable_reg(ts, true);
@@ -2485,6 +2619,17 @@ static int fb_notifier_callback(struct notifier_block *self, unsigned long event
 			}
 		} else if (event == FB_EVENT_BLANK) {
 			if (*blank == FB_BLANK_UNBLANK || *blank == FB_BLANK_NORMAL) {
+				mutex_lock(&ts->lock);
+				if (*blank == FB_BLANK_NORMAL) {
+					if (!ts->in_doze && bTouchIsAwake)
+						nvt_ts_release_touches(ts);
+					ts->in_doze = true;
+					nvt_ts_doze_reset_tap(ts);
+				} else {
+					ts->in_doze = false;
+					nvt_ts_doze_reset_tap(ts);
+				}
+				mutex_unlock(&ts->lock);
 				if (ts->need_resume) {
 					ts->need_resume = false;
 					if ((ts->gesture_enabled || !ts->gesture_disabled_when_resume) && ts->gesture_enabled_when_resume) {
